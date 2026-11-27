@@ -502,6 +502,9 @@ class Lobby(private val font: BitmapFont, private val sb: SpriteBatch, private v
     }
 
     /** draws the lobby over the 3D character; returns true on the frame START is pressed */
+    /** true = START opens City Life (GTA style) instead of a battle royale match */
+    var city = false
+
     fun draw(w: Float, h: Float, dt: Float): Boolean {
         t += dt
         if (toastT > 0f) toastT -= dt
@@ -570,6 +573,7 @@ class Lobby(private val font: BitmapFont, private val sb: SpriteBatch, private v
     private fun onHit(hit: Int, friends: List<Friend>): Boolean {
         val maxF = 4
         when {
+            hit == 13 -> city = !city
             hit == 1 -> { val bn = svc.banned(); if (bn != null) say("ACCOUNT BANNED: $bn") else return true }
             hit == 2 -> askFriend()
             hit == 3 -> askName()
@@ -676,8 +680,7 @@ class Lobby(private val font: BitmapFont, private val sb: SpriteBatch, private v
         for (i in 0..2) {
             button(bid(10 + i), mnames[i], mx + i * (tw + 8f), h * 0.69f, tw, h * 0.07f, if (i == mode) gold else locked, 1.2f, if (i == mode) black else dim)
         }
-        box(-1, mx, h * 0.77f, mw, h * 0.07f, dark)
-        ctext("BATTLE ROYALE - Random Map", mx, h * 0.77f, mw, h * 0.07f, 1.1f, white)
+        button(bid(13), if (city) "CITY LIFE (GTA style) - tap to change" else "BATTLE ROYALE - tap for City Life", mx, h * 0.77f, mw, h * 0.07f, if (city) gold else dark, 1.0f, if (city) black else white)
         val pulse = 0.9f + 0.1f * sin(t * 3f)
         button(bid(1), "START", mx, h * 0.855f, mw, h * 0.125f, Color(1f * pulse, 0.78f * pulse, 0.05f, 1f), 3f, black)
     }

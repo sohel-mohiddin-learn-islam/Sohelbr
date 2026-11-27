@@ -2,6 +2,7 @@ package com.sohelbr.myapp
 
 import com.badlogic.gdx.ApplicationAdapter
 import com.badlogic.gdx.Gdx
+import com.badlogic.gdx.Input
 import com.badlogic.gdx.InputAdapter
 import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.graphics.GL20
@@ -66,6 +67,9 @@ class Bot(val gender: Int, val outfit: Int, val pos: Vector3, var hp: Float = 20
     var scanT = 0f
     var downT = 0f
     var vehCd = 0f
+    var cop = false      // City Life: police
+    var gang = false     // City Life: hostile gang member (civilians never attack)
+    var byBot = false    // killed by another bot, not by the player
 }
 
 class Actor(val inst: ModelInstance, val ctrl: AnimationController, val g: Int) {
@@ -102,6 +106,9 @@ class BattleGame : ApplicationAdapter() {
     // ---- tuning ----
     // 1f = real time (20 min match). Set 10f to test the whole zone cycle in 2 minutes.
     private val timeScale = 1f
+    private var gtaMode = false
+    private val gta = GtaState()
+    private lateinit var markerInst: ModelInstance
     private val botCount = 49
     private val startRadius = 1700f
     private val zoneRadii = floatArrayOf(1000f, 600f, 330f, 170f, 70f, 0f)
@@ -442,6 +449,11 @@ class BattleGame : ApplicationAdapter() {
         models.add(targetModel)
         zoneInst = ModelInstance(zoneModel)
         targetInst = ModelInstance(targetModel)
+        val markerModel = openCylinder(mb, 24,
+            Material(ColorAttribute.createDiffuse(1f, 0.8f, 0.1f, 1f), ColorAttribute.createEmissive(1f, 0.7f, 0f, 1f), BlendingAttribute(0.45f), IntAttribute.createCullFace(0)),
+            attrs)
+        models.add(markerModel)
+        markerInst = ModelInstance(markerModel)
 
         buildWeapons()
         buildItems()
@@ -1253,6 +1265,7 @@ class BattleGame : ApplicationAdapter() {
 
     // bot dies: drop loot and leave a body that falls over
     private fun killBot(b: Bot) {
+        if (gtaMode && !b.byBot) cityKill(b)
         onBotDeath(b)
         b.deadT = 0f
         b.shooting = false
@@ -1467,7 +1480,7 @@ class BattleGame : ApplicationAdapter() {
         nearVeh = null
         val ts = world.towns
         if (ts.isEmpty()) return
-        for (i in 0 until 44) {
+        for (i in 0 until (if (gtaMode) 90 else 44)) {
             val t = ts[rnd.nextInt(ts.size)]
             var tries = 0
             while (tries < 40) {
@@ -1624,7 +1637,7 @@ class BattleGame : ApplicationAdapter() {
         cur = 0
         cam.position.set(0f, 1.7f, 0f)
         collide(cam.position, 0.6f)
-        run {
+        if (gtaMode) startCity() else run {
             val a = (if (rnd.nextBoolean()) 0f else 3.1415927f) + (rnd.nextFloat() - 0.5f) * 1.3f
             planeDX = cos(a)
             planeDZ = sin(a)
@@ -1648,14 +1661,164 @@ class BattleGame : ApplicationAdapter() {
         won = false
         zoneCx = 0f
         zoneCz = 0f
-        zoneR = startRadius
-        pickTarget()
+        zoneR = if (gtaMode) 2000f else startRadius
+        if (!gtaMode) pickTarget()
         bots.clear()
         corpses.clear()
-        spawnBots(botCount)
+        spawnBots(if (gtaMode) 40 else botCount)
         loot.clear()
-        spawnLoot(760)
+        spawnLoot(if (gtaMode) 420 else 760)
         spawnVehicles()
+        if (gtaMode) spawnStarterCar()
+    }
+
+    // ------------------------------------------------------------------
+    // City Life (GTA style) mode
+    // ------------------------------------------------------------------
+    private fun startCity() {
+        planeActive = false
+        dropState = 3
+        dropVy = 0f
+        val ts = world.towns
+        val t: MapTown? = if (ts.isEmpty()) null else ts[rnd.nextInt(ts.size)]
+        val cx = t?.x ?: 0f
+        val cz = t?.z ?: 0f
+        var x = cx
+        var z = cz
+        var tries = 0
+        while (tries < 60) {
+            tries++
+            val a = rnd.nextFloat() * 6.2831855f
+            val r = 6f + rnd.nextFloat() * 30f
+            val px = cx + cos(a) * r
+            val pz = cz + sin(a) * r
+            if (world.walkable(px, pz) && world.h(px, pz) >= 1.2f) {
+                x = px
+                z = pz
+                break
+            }
+        }
+        val p = Vector3(x, world.h(x, z) + 1.7f, z)
+        collide(p, 0.6f, world.h(x, z))
+        cam.position.set(p.x, world.groundY(p.x, p.z, p.y - 1.7f) + 1.7f, p.z)
+        yaw = rnd.nextFloat() * 360f
+        pitch = 0f
+        Gdx.input.setCatchKey(Input.Keys.BACK, true)
+        msg = "CITY LIFE - follow the gold beam. BACK = menu"
+        msgT = 6f
+    }
+
+    private fun spawnStarterCar() {
+        var tries = 0
+        while (tries < 40) {
+            tries++
+            val a = rnd.nextFloat() * 6.2831855f
+            val x = cam.position.x + cos(a) * 7f
+            val z = cam.position.z + sin(a) * 7f
+            if (!world.walkable(x, z) || world.h(x, z) < 1.2f) continue
+            val p = Vector3(x, world.h(x, z) + 1f, z)
+            collide(p, 2.4f, world.h(x, z))
+            if (abs(p.x - x) + abs(p.z - z) > 0.05f) continue
+            val vh = Vehicle(0, x, z, rnd.nextFloat() * 360f)
+            placeVehicle(vh, true, 0f)
+            vehicles.add(vh)
+            return
+        }
+    }
+
+    private fun spawnCop() {
+        var tries = 0
+        while (tries < 30) {
+            tries++
+            val a = rnd.nextFloat() * 6.2831855f
+            val r = 45f + rnd.nextFloat() * 25f
+            val x = (cam.position.x + cos(a) * r).coerceIn(-world.maxX, world.maxX)
+            val z = (cam.position.z + sin(a) * r).coerceIn(-world.maxZ, world.maxZ)
+            if (!world.walkable(x, z) || world.h(x, z) < 1.2f) continue
+            val p = Vector3(x, world.h(x, z), z)
+            collide(p, 0.8f, world.h(x, z))
+            p.y = world.h(p.x, p.z)
+            val bot = Bot(rnd.nextInt(2), 0, p)
+            bot.cop = true
+            bot.target.set(p)
+            if (humansOk) bot.actor = makeActor(bot.gender, bot.outfit)
+            bot.yaw = rnd.nextFloat() * 360f
+            bot.weapon = randWeapon()
+            bots.add(bot)
+            return
+        }
+    }
+
+    // a bot the player killed: wanted level and mission progress
+    private fun cityKill(b: Bot) {
+        if (b.cop) {
+            gta.crime(2)
+            msg = "Cop killed - wanted level up"
+            msgT = 2f
+        } else if (b.gang) {
+            val m = gta.mission
+            if (m != null && m.type == GtaMission.KILL) m.progress++
+        } else {
+            gta.crime(1)
+            msg = "Civilian killed - the police are coming"
+            msgT = 2f
+        }
+    }
+
+    private fun updateCity(dt: Float) {
+        val g = gta
+        g.sinceCrime += dt
+        var cops = 0
+        var nearCop = 9999f
+        for (b in bots) {
+            if (!b.cop || b.hp <= 0f) continue
+            cops++
+            val dx = b.pos.x - cam.position.x
+            val dz = b.pos.z - cam.position.z
+            nearCop = minOf(nearCop, sqrt(dx * dx + dz * dz))
+        }
+        // police lose interest when you have been quiet and far away
+        if (g.wanted > 0 && g.sinceCrime > 20f && nearCop > 70f) {
+            g.wanted--
+            g.sinceCrime = 12f
+        }
+        g.copT -= dt
+        if (g.copT <= 0f) {
+            g.copT = 2.5f
+            if (cops < g.wanted * 2) spawnCop()
+        }
+        if (g.wanted == 0 && cops > 0 && nearCop > 40f) bots.removeAll { it.cop }
+        // keep the streets populated
+        g.civT -= dt
+        if (g.civT <= 0f) {
+            g.civT = 3f
+            var n = 0
+            for (b in bots) if (!b.cop && b.hp > 0f) n++
+            if (n < 40) spawnBots(1)
+        }
+        val done = g.tickMission(cam.position.x, cam.position.z, driving != null, world.towns, rnd)
+        if (done != null) {
+            msg = done
+            msgT = 4f
+        }
+    }
+
+    private fun drawCityHud(w: Float, h: Float) {
+        val g = gta
+        val m = g.mission
+        font.data.setScale(1.5f)
+        font.setColor(Color.WHITE)
+        if (m != null) {
+            var line = "MISSION: " + m.title
+            if (m.type == GtaMission.KILL) line += " (" + m.progress + "/" + m.goal + ")"
+            if (m.type == GtaMission.GOTO) line += "   " + g.compass(cam.position.x, cam.position.z, yaw, m.tx, m.tz)
+            centered(line, h * 0.93f, w)
+        }
+        val stars = "*".repeat(g.wanted) + "-".repeat(5 - g.wanted)
+        font.setColor(if (g.wanted > 0) Color.RED else Color.WHITE)
+        centered("$" + g.cash + "     WANTED " + stars, h * 0.87f, w)
+        font.setColor(Color.WHITE)
+        font.data.setScale(3f)
     }
 
     // push a position out of any building (circle vs box, top-down)
@@ -1999,6 +2162,7 @@ class BattleGame : ApplicationAdapter() {
             if (humansOk) bot.actor = makeActor(bot.gender, bot.outfit)
             bot.yaw = rnd.nextFloat() * 360f
             bot.weapon = randWeapon()
+            if (gtaMode) bot.gang = rnd.nextInt(100) < 35
             bot.back = if (rnd.nextInt(100) < 65) randWeapon() else -1
             if (bot.back == bot.weapon) bot.back = -1
             bots.add(bot)
@@ -2056,8 +2220,10 @@ class BattleGame : ApplicationAdapter() {
         Gdx.gl.glEnable(GL20.GL_DEPTH_TEST)
         if (go) {
             inLobby = false
+            gtaMode = lb.city
+            if (gtaMode) gta.reset()
             reported = false
-            reportSent = false
+            reportSent = gtaMode
             applySkins(lb.svc.equippedGunSkins())
             ev.clear()
             lastAttacker = ""
@@ -2094,6 +2260,15 @@ class BattleGame : ApplicationAdapter() {
         if (inLobby) {
             taps.clear()
             renderLobby(w, h, dt)
+            return
+        }
+
+        if (gtaMode && Gdx.input.isKeyJustPressed(Input.Keys.BACK)) {
+            gtaMode = false
+            Gdx.input.setCatchKey(Input.Keys.BACK, false)
+            inLobby = true
+            lobbyYaw = 0f
+            taps.clear()
             return
         }
 
@@ -2204,9 +2379,13 @@ class BattleGame : ApplicationAdapter() {
             }
             if (!reported) {
                 reported = true
-                lastReward = lobby?.svc?.recordMatch(kills, won && hp > 0f) ?: ""
+                if (!gtaMode) lastReward = lobby?.svc?.recordMatch(kills, won && hp > 0f) ?: ""
             }
-            if (Gdx.input.justTouched() && !(Gdx.input.getY() > h * 0.36f && Gdx.input.getY() < h * 0.46f && backend.enabled && !reportSent)) {
+            if (gtaMode && Gdx.input.justTouched()) {
+                gta.wanted = 0
+                gta.cash -= gta.cash / 10
+                restart()
+            } else if (Gdx.input.justTouched() && !(Gdx.input.getY() > h * 0.36f && Gdx.input.getY() < h * 0.46f && backend.enabled && !reportSent)) {
                 inLobby = true
                 lobbyYaw = 0f
                 if (lastReward.isNotEmpty()) lobby?.say(lastReward)
@@ -2291,7 +2470,7 @@ class BattleGame : ApplicationAdapter() {
                 if (dropState > 0 && (abs(planeX) > world.MW || abs(planeZ) > world.MW)) planeActive = false
             }
 
-            updateZone(dt * timeScale)
+            if (gtaMode) matchTime += dt else updateZone(dt * timeScale)
             val pdx = cam.position.x - zoneCx
             val pdz = cam.position.z - zoneCz
             outside = sqrt(pdx * pdx + pdz * pdz) > zoneR
@@ -2579,13 +2758,14 @@ class BattleGame : ApplicationAdapter() {
                 var facePlayer = false
                 var rivalFire = false
                 var faceYaw = b.yaw
+                val hunts = if (gtaMode) (b.cop || (b.gang && toP < 60f)) else toP < 60f
 
                 if (botOut) {
                     b.target.set(zoneCx, 0f, zoneCz)
                     speed = 4.5f
-                } else if (toP < 60f) {
+                } else if (hunts) {
                     b.target.set(cam.position.x, 0f, cam.position.z)
-                    speed = 3.5f
+                    speed = if (b.cop) 5.5f else 3.5f
                     facePlayer = true
                     if (toP < 12f || los) move = false
                 } else {
@@ -2596,7 +2776,7 @@ class BattleGame : ApplicationAdapter() {
                         var rv: Bot? = null
                         var rd = 40f
                         for (o in bots) {
-                            if (o === b || o.hp <= 0f) continue
+                            if (o === b || o.hp <= 0f || o.cop || (gtaMode && !(b.gang && o.gang))) continue
                             val ox = o.pos.x - b.pos.x
                             val oz = o.pos.z - b.pos.z
                             val od = sqrt(ox * ox + oz * oz)
@@ -2616,7 +2796,10 @@ class BattleGame : ApplicationAdapter() {
                             move = false
                             rivalFire = true
                             rv.hp -= 6f * dt
-                            if (rv.hp <= 0f && !pendingKill.contains(rv)) pendingKill.add(rv)
+                            if (rv.hp <= 0f && !pendingKill.contains(rv)) {
+                                rv.byBot = true
+                                pendingKill.add(rv)
+                            }
                         } else b.rival = null
                     } else b.rival = null
                     if (!rivalFire) {
@@ -2627,9 +2810,11 @@ class BattleGame : ApplicationAdapter() {
                             var tt = 0
                             do {
                                 val a = rnd.nextFloat() * 6.2831853f
-                                val d = sqrt(rnd.nextFloat()) * zoneR * 0.8f
-                                b.target.set((zoneCx + cos(a) * d).coerceIn(-world.maxX, world.maxX), 0f,
-                                             (zoneCz + sin(a) * d).coerceIn(-world.maxZ, world.maxZ))
+                                val d = if (gtaMode) 15f + rnd.nextFloat() * 35f else sqrt(rnd.nextFloat()) * zoneR * 0.8f
+                                val wcx = if (gtaMode) b.pos.x else zoneCx
+                                val wcz = if (gtaMode) b.pos.z else zoneCz
+                                b.target.set((wcx + cos(a) * d).coerceIn(-world.maxX, world.maxX), 0f,
+                                             (wcz + sin(a) * d).coerceIn(-world.maxZ, world.maxZ))
                                 tt++
                             } while (tt < 12 && (!world.walkable(b.target.x, b.target.z) || world.h(b.target.x, b.target.z) < 1f))
                             b.retarget = 6f + rnd.nextFloat() * 6f
@@ -2677,8 +2862,9 @@ class BattleGame : ApplicationAdapter() {
                 }
             }
             pendingKill.clear()
+            if (gtaMode) updateCity(dt)
             if (!damaged) hp = minOf(200f, hp + 1.5f * dt)
-            if (bots.isEmpty()) won = true
+            if (!gtaMode && bots.isEmpty()) won = true
         }
         if (damaged) hurtFlash = 0.15f else hurtFlash -= dt
 
@@ -2904,8 +3090,16 @@ class BattleGame : ApplicationAdapter() {
                 drawProp(itemProps[l.kind - 4], lb)
             }
         }
-        batch.render(zoneInst, env)
-        if (!shrinking && !won) batch.render(targetInst, env)
+        if (gtaMode) {
+            val gm = gta.mission
+            if (gm != null && gm.type == GtaMission.GOTO) {
+                markerInst.transform.setToTranslation(gm.tx, world.h(gm.tx, gm.tz) + 75f, gm.tz).scale(6f, 1f, 6f)
+                batch.render(markerInst, env)
+            }
+        } else {
+            batch.render(zoneInst, env)
+            if (!shrinking && !won) batch.render(targetInst, env)
+        }
         batch.end()
         cam.position.set(eyeP)
         cam.update()
@@ -3307,6 +3501,7 @@ class BattleGame : ApplicationAdapter() {
         font.data.setScale(3f)
 
         if (outside) centered("OUTSIDE ZONE! Run to the circle", h * 0.82f, w)
+        if (gtaMode) drawCityHud(w, h)
         if (over && backend.enabled && !reportSent) {
             val sc = font.data.scaleX
             font.data.setScale(1.6f)
@@ -3314,7 +3509,7 @@ class BattleGame : ApplicationAdapter() {
             label("[ REPORT OTHER ]", w * 0.7f, h - h * 0.41f)
             font.data.setScale(sc)
         }
-        if (hp <= 0f) centered("YOU DIED - Kills: $kills - tap to restart", h * 0.55f, w)
+        if (hp <= 0f) centered(if (gtaMode) "WASTED - tap to respawn" else "YOU DIED - Kills: $kills - tap to restart", h * 0.55f, w)
         else if (won && bots.isEmpty()) centered("WINNER WINNER! Kills: $kills - tap to restart", h * 0.55f, w)
         else if (won) centered("YOU SURVIVED! Kills: $kills - tap to restart", h * 0.55f, w)
         sb.end()
